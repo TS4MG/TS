@@ -68,6 +68,7 @@ def reset_device(identifiant):
     if not get_supabase_url():
         return
     try:
+        # Supprime/Remet à NULL machine_id, model et device dans Supabase
         payload = {"machine_id": None, "model": None, "device": None}
         requests.patch(
             f"{get_supabase_url()}/rest/v1/{SUPABASE_TABLE}?identifiant_unique=eq.{identifiant}",
@@ -110,53 +111,6 @@ def expire_subscription_timestamp_zero(identifiant):
         )
     except Exception as e:
         print(f"[API Error] expire_subscription: {e}")
-
-def set_info_user(identifiant, message):
-    if not get_supabase_url():
-        return
-    try:
-        payload = {"info_user": message}
-        requests.patch(
-            f"{get_supabase_url()}/rest/v1/{SUPABASE_TABLE}?identifiant_unique=eq.{identifiant}",
-            headers=get_headers(),
-            json=payload,
-            timeout=10
-        )
-    except Exception as e:
-        print(f"[API Error] set_info_user: {e}")
-
-def get_info_user(identifiant):
-    user = query_user(identifiant)
-    if user:
-        return user.get("info_user")
-    return None
-
-def set_info_admin(message):
-    if not get_supabase_url():
-        return
-    try:
-        payload = {"message": message}
-        requests.patch(
-            f"{get_supabase_url()}/rest/v1/{INFO_ADMIN_TABLE}?id=eq.1",
-            headers=get_headers(),
-            json=payload,
-            timeout=10
-        )
-    except Exception as e:
-        print(f"[API Error] set_info_admin: {e}")
-
-def get_info_admin():
-    if not get_supabase_url():
-        return "Message inconnu"
-    try:
-        url = f"{get_supabase_url()}/rest/v1/{INFO_ADMIN_TABLE}?id=eq.1"
-        r = requests.get(url, headers=get_headers(), timeout=10)
-        if r.status_code != 200 or not r.json():
-            return "Message inconnu"
-        return r.json()[0].get("message")
-    except Exception as e:
-        print(f"[API Error] get_info_admin: {e}")
-        return "Message inconnu"
 
 async def verifier_expiration_cle():
     now = int(time.time())
@@ -223,7 +177,7 @@ def check_access():
             }
         }), 403
 
-    # Comparaison des infos machine avec celles en base (supporte réinstallation sur le même appareil)
+    # Comparaison des infos machine avec celles en base
     db_mid = user.get("machine_id")
     db_model = user.get("model")
     db_device = user.get("device")
@@ -240,7 +194,7 @@ def check_access():
                 }
             }), 403
     else:
-        # Première association ou appareil ré-associé suite à deconnexion : lier cet appareil
+        # Première association
         set_device(identifiant, machine_id, model, device)
 
     # 1. Vérification si l'abonnement est en PAUSE (colonne pause_time != 0)
@@ -252,7 +206,7 @@ def check_access():
     if user.get("etat") != "actif":
         return jsonify({"status": "forbidden", "message": "Abonnement inactif"}), 403
 
-    # 3. Expiration du temps : si expiration <= 0 ou <= now, passer etat en attente_cle
+    # 3. Expiration
     expiration = int(user.get("expiration") or 0)
     if expiration <= 0 or expiration <= now:
         expire_subscription_timestamp_zero(identifiant)
@@ -273,16 +227,16 @@ def check_access():
 def unlink_user_device():
     data = request.get_json() or {}
     identifiant = data.get('identifiant')
-    machine_id = data.get('machine_id')
-    if not identifiant or not machine_id:
-        return jsonify({"status": "error", "message": "Paramètres manquants"}), 400
+    if not identifiant:
+        return jsonify({"status": "error", "message": "Paramètre manquant"}), 400
 
     user = query_user(identifiant)
-    if user and user.get("machine_id") == machine_id:
+    if user:
+        # Suppression / Remise à NULL de machine_id, model et device dans Supabase lors de la déconnexion
         reset_device(identifiant)
-        return jsonify({"status": "ok", "message": "Appareil dissocié avec succès"}), 200
+        return jsonify({"status": "ok", "message": "Appareil et identifiants matériels dissociés avec succès"}), 200
 
-    return jsonify({"status": "forbidden", "message": "Non autorisé"}), 403
+    return jsonify({"status": "forbidden", "message": "Utilisateur introuvable"}), 403
 
 @app.route('/unlink_device', methods=['POST'])
 def unlink_device():
@@ -361,39 +315,6 @@ def check_key():
     if not user.get("identifiant_unique"):
         return jsonify({"status": "forbidden", "message": "Clé non liée à un identifiant"}), 403
     return jsonify({"status": "ok", "message": "Clé trouvée", "identifiant": user.get("identifiant_unique")}), 200
-
-@app.route('/set_info_user', methods=['POST'])
-def set_info_user_route():
-    data = request.get_json() or {}
-    identifiant = data.get('identifiant')
-    message = data.get('message')
-    if not identifiant or message is None:
-        return jsonify({"status": "error", "message": "Paramètres manquants"}), 400
-    set_info_user(identifiant, message)
-    return jsonify({"status": "ok", "message": "Message envoyé à l'utilisateur"}), 200
-
-@app.route('/get_info_user', methods=['POST'])
-def get_info_user_route():
-    data = request.get_json() or {}
-    identifiant = data.get('identifiant')
-    if not identifiant:
-        return jsonify({"status": "error", "message": "Paramètre manquant"}), 400
-    msg = get_info_user(identifiant)
-    return jsonify({"status": "ok", "message": msg}), 200
-
-@app.route('/set_info_admin', methods=['POST'])
-def set_info_admin_route():
-    data = request.get_json() or {}
-    message = data.get('message')
-    if message is None:
-        return jsonify({"status": "error", "message": "Message manquant"}), 400
-    set_info_admin(message)
-    return jsonify({"status": "ok", "message": "Message admin envoyé"}), 200
-
-@app.route('/get_info_admin', methods=['GET'])
-def get_info_admin_route():
-    msg = get_info_admin()
-    return jsonify({"status": "ok", "message": msg}), 200
 
 def start_expiration_checker():
     loop = asyncio.new_event_loop()
